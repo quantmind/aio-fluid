@@ -113,11 +113,17 @@ class ExecuteTasks(click.Group):
             is_flag=True,
             help="Load the parameters stored in the broker for --run-id",
         )
+        @click.option(
+            "--detached",
+            is_flag=True,
+            help="Store the result in the broker, for a detached run of --run-id",
+        )
         def execute_task(
             log: bool,
             run_id: str,
             params: dict | None,
             params_from_broker: bool,
+            detached: bool,
             **extra: Any,
         ) -> None:
             if log:
@@ -135,6 +141,10 @@ class ExecuteTasks(click.Group):
                 kwargs.update(params_from_broker=True)
             else:
                 options.check_required(command_ctx, kwargs)
+            if detached:
+                if not run_id:
+                    raise click.UsageError("--detached requires --run-id", command_ctx)
+                kwargs.update(detached=True)
             if run_id:
                 kwargs.update(run_id=run_id)
             try:

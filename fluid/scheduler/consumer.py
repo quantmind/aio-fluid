@@ -4,6 +4,7 @@ import asyncio
 import heapq
 import json
 import logging
+import os
 from contextlib import AsyncExitStack
 from functools import partial
 from time import monotonic
@@ -20,6 +21,7 @@ from fluid.utils.dispatcher import AsyncDispatcher, Dispatcher, Event
 from fluid.utils.text import snake_case
 from fluid.utils.worker import AsyncConsumer, Worker, WorkerFunction, Workers
 
+from .backends import DetachedBackend
 from .broker import TaskBroker, TaskRegistry
 from .common import is_in_cpu_process
 from .detached import DetachedRuns, store_result
@@ -40,6 +42,11 @@ from .models import (
     TaskRunWaiter,
     TaskState,
 )
+
+try:
+    from .k8s_job import K8sJobBackend
+except ImportError:  # pragma: no cover
+    K8sJobBackend = None  # type: ignore[assignment,misc]
 
 AsyncHandler = Callable[[TaskRun], Awaitable[None]]
 
@@ -252,6 +259,13 @@ class TaskManager:
                 "how a cpu bound task receives its params from the consumer."
             ),
         ] = False,
+        detached: Annotated[
+            bool,
+            Doc(
+                "Store the result of the run in the broker, for a consumer to "
+                "record the end of a detached run nobody waits for."
+            ),
+        ] = False,
         **params: Annotated[
             Any,
             Doc(
@@ -273,6 +287,7 @@ class TaskManager:
                 run_id=run_id,
                 priority=priority,
                 params_from_broker=params_from_broker,
+                detached=detached,
                 **params,
             )
         )
@@ -450,6 +465,7 @@ class TaskManager:
         run_id: str = "",
         priority: TaskPriority | None = None,
         params_from_broker: bool = False,
+        detached: bool = False,
         **params: Any,
     ) -> TaskRun:
         async with self:
@@ -463,16 +479,18 @@ class TaskManager:
             )
             # the result is stored for a detached run, which no consumer waits
             # for, so any consumer can record its end
+            error = ""
             try:
                 await task_run._execute(in_process=True)
             except TaskAbortedError as exc:
-                await self.broker.set_task_aborted(task_run.id, str(exc))
-                await store_result(self, task_run, str(exc))
+                error = str(exc)
+                await self.broker.set_task_aborted(task_run.id, error)
             except Exception as exc:
-                await store_result(self, task_run, str(exc) or type(exc).__name__)
+                if detached:
+                    await store_result(self, task_run, str(exc) or type(exc).__name__)
                 raise
-            else:
-                await store_result(self, task_run, "")
+            if detached:
+                await store_result(self, task_run, error)
             return task_run
 
     async def _queue_task_run(self, task_run: TaskRun) -> TaskRun:
@@ -572,6 +590,8 @@ class TaskConsumer(TaskManager, Workers):
             DetachedRuns,
             Doc("Launches detached task runs and records their end"),
         ] = DetachedRuns(self)
+        if os.getenv("KUBERNETES_SERVICE_HOST") and K8sJobBackend is not None:
+            self.register_detached_backend(K8sJobBackend())
         self.add_workers(
             WorkerFunction(
                 self._reconcile_detached_runs,
@@ -595,6 +615,22 @@ class TaskConsumer(TaskManager, Workers):
                 "to be a TaskManagerCLI"
             )
         await super().startup()
+
+    def register_detached_backend(
+        self,
+        backend: Annotated[
+            DetachedBackend, Doc("The backend, registered under its name")
+        ],
+    ) -> Self:
+        """Register a backend which runs cpu bound tasks detached.
+
+        A task declared with `detached` set to the name of the backend runs
+        on a job the backend starts, and this consumer does not wait for it.
+        The `k8s` backend is registered when the consumer runs inside a
+        kubernetes cluster with the `k8s` extra installed.
+        """
+        self.detached_runs.register(backend)
+        return self
 
     def sync_queue(self, task: str | Task | TaskRun, delay: float = 0) -> None:
         """Queue a task synchronously"""
@@ -639,12 +675,12 @@ class TaskConsumer(TaskManager, Workers):
         instead.
 
         A detached task, declared with
-        [K8sConfig.detached][fluid.scheduler.K8sConfig.detached], raises
+        [Task.detached][fluid.scheduler.Task.detached], raises
         [TaskError][fluid.scheduler.errors.TaskError] before anything is
         queued. Its end is recorded by whichever consumer checks it first,
         possibly another process, so this one may never see it. It raises
-        also where the task would not run detached, outside a cluster, so a
-        call never works locally and fails in production.
+        also where the task would not run detached, on a consumer without its
+        backend, so a call never works locally and fails in production.
         """
         task_ = self.broker.task_from_registry(task)
         if task_.detached:
@@ -724,8 +760,8 @@ class TaskConsumer(TaskManager, Workers):
                 task_run.logger.exception("%s - start - params exception", task_run.id)
             else:
                 task_run.logger.info("%s - %s - start", task_run.id, params)
-            if task_run.task.runs_detached:
-                await self.detached_runs.launch(task_run)
+            if backend := self.detached_runs.backend_for(task_run.task):
+                await self.detached_runs.launch(task_run, backend)
                 return
             try:
                 await task_run._execute()

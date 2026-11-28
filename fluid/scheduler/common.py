@@ -35,18 +35,19 @@ def cpu_env() -> dict[str, str]:
 
 
 class JobStatus(enum.StrEnum):
-    """Status of the kubernetes job running a detached task run"""
+    """Status of the job running a detached task run, as reported by its
+    [DetachedBackend][fluid.scheduler.DetachedBackend]"""
 
     active = enum.auto()
-    """The job is still running, or waiting for its pod to start"""
+    """The job is still running, or waiting for its container to start"""
     succeeded = enum.auto()
-    """The job pod exited with success"""
+    """The job container exited with success"""
     failed = enum.auto()
-    """The job failed, for instance its pod crashed or hit the deadline"""
+    """The job failed, for instance its container crashed or hit the deadline"""
 
 
 class JobOutcome(NamedTuple):
-    """The status of a kubernetes job, with the reason when it failed"""
+    """The status of a detached job, with the reason when it failed"""
 
     status: JobStatus
     reason: str = ""

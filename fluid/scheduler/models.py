@@ -259,6 +259,10 @@ class TaskInfoBase(BaseModel):
         default_factory=dict,
         description="Extra environment variables injected into the task process",
     )
+    detached: str = Field(
+        default="",
+        description="Name of the backend running the task detached, if any",
+    )
 
 
 class TaskInfoUpdate(BaseModel):
@@ -339,14 +343,6 @@ class K8sConfig(BaseModel):
         ),
         description="Amount to async sleep while waiting for completion of k8s Job",
     )
-    detached: bool = Field(
-        default=False,
-        description=(
-            "Run the Job detached: the consumer does not wait for it, the Job "
-            "survives a restart or a redeploy of the consumer, and any consumer "
-            "records its outcome once it finishes"
-        ),
-    )
 
 
 class Task(NamedTuple, Generic[TP]):
@@ -398,6 +394,13 @@ class Task(NamedTuple, Generic[TP]):
     """Retry policy when the executor raises `RateLimitError`."""
     env: dict[str, str] = {}
     """Extra environment variables injected into the subprocess or k8s job."""
+    detached: str = ""
+    """Name of the [DetachedBackend][fluid.scheduler.DetachedBackend] running
+    the task detached, empty for a task the consumer waits for.
+
+    A consumer without a backend of that name runs the task attached, as any
+    cpu bound task.
+    """
 
     @property
     def cpu_bound(self) -> bool:
@@ -416,26 +419,6 @@ class Task(NamedTuple, Generic[TP]):
         if in_process and self.cpu_executor is not None:
             return self.cpu_executor
         return self.executor
-
-    @property
-    def detached(self) -> bool:
-        """True if the task is declared detached via
-        [K8sConfig.detached][fluid.scheduler.K8sConfig.detached]"""
-        return self.k8s_config is not None and self.k8s_config.detached
-
-    @property
-    def runs_detached(self) -> bool:
-        """True if runs of this task are executed detached.
-
-        A detached task runs detached only on a kubernetes job, which is when
-        the consumer runs inside a cluster. Anywhere else it runs in a
-        subprocess and the consumer waits for it, as for any cpu bound task.
-        """
-        return (
-            self.detached
-            and run_on_k8s_job is not None
-            and self.executor is run_on_k8s_job
-        )
 
     def get_k8s_config(self) -> K8sConfig:
         """Get Kubernetes configuration for this task"""
@@ -460,6 +443,7 @@ class Task(NamedTuple, Generic[TP]):
                 self.rate_limit_retry.info() if self.rate_limit_retry else None
             ),
             env=self.env,
+            detached=self.detached,
         )
         return TaskInfo(**compact_dict(params))
 
@@ -864,6 +848,13 @@ def task(
         dict[str, str] | None,
         Doc("Extra environment variables injected into the subprocess or k8s job"),
     ] = None,
+    detached: Annotated[
+        str | None,
+        Doc(
+            "Name of the detached backend running the cpu bound task without "
+            "the consumer waiting for it"
+        ),
+    ] = None,
 ) -> TaskConstructor: ...
 
 
@@ -946,6 +937,13 @@ def task(
         dict[str, str] | None,
         Doc("Extra environment variables injected into the subprocess or k8s job"),
     ] = None,
+    detached: Annotated[
+        str | None,
+        Doc(
+            "Name of the detached backend running the cpu bound task without "
+            "the consumer waiting for it"
+        ),
+    ] = None,
 ) -> Task | TaskConstructor:
     """Decorator to create a [Task][fluid.scheduler.Task] from a function
     and optional parameters.
@@ -971,6 +969,7 @@ def task(
         retry=retry,
         rate_limit_retry=rate_limit_retry,
         env=env,
+        detached=detached,
     )
     if kwargs and executor:
         raise TaskDecoratorError("cannot use positional parameters")
@@ -988,6 +987,8 @@ class TaskConstructor:
         self.kwargs = kwargs
 
     def __call__(self, executor: TaskExecutor) -> Task:
+        if self.kwargs.get("detached") and not self.cpu_bound:
+            raise TaskDecoratorError("a detached task must be cpu bound")
         if self.cpu_bound:
             return self.cpu_bound_task(executor)
         else:

@@ -15,12 +15,13 @@ from pydantic import BaseModel, SecretStr
 from fluid.scheduler.common import JobOutcome, JobStatus
 from fluid.scheduler.errors import TaskAbortedError, TaskRunError
 from fluid.scheduler.k8s_job import (
+    JOB_SELECTOR,
     MANAGED_BY,
     MANAGED_BY_LABEL,
     RUN_ID_LABEL,
+    K8sJobBackend,
     get_job_name,
     job_outcome,
-    launch_k8s_job,
     run_on_k8s_job,
 )
 from fluid.scheduler.models import K8sConfig, K8sResourceRequirements
@@ -491,22 +492,71 @@ async def test_run_cpu_bound_is_run_on_k8s_job() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_launch_k8s_job() -> None:
+async def test_k8s_backend_launch() -> None:
     """The job is created and labelled, not waited for, and the params stay
     in the broker for the job pod to read"""
     ctx = make_ctx()
+    ctx.task.env = {}
     patches, _, mock_batch = make_k8s_mocks(ctx)
 
     with patches[0], patches[1], patches[2], patches[3]:
-        namespace, job_name = await launch_k8s_job(ctx)
+        job_id = await K8sJobBackend().launch(ctx)
 
-    assert namespace == "workers"
     job = mock_batch.create_namespaced_job.call_args.args[1]
-    assert job.metadata.name == job_name
+    assert job_id == f"workers/{job.metadata.name}"
     assert job.metadata.labels == {MANAGED_BY_LABEL: MANAGED_BY, RUN_ID_LABEL: ctx.id}
+    assert job.spec.template.spec.containers[0].args[-1] == "--detached"
     mock_batch.read_namespaced_job_status.assert_not_awaited()
     ctx.task_manager.broker.set_task_params.assert_awaited_once()
     ctx.task_manager.broker.pop_task_params.assert_not_awaited()
+
+
+async def test_k8s_backend_launch_failure_removes_params() -> None:
+    ctx = make_ctx()
+    ctx.task.env = {}
+    patches, _, mock_batch = make_k8s_mocks(ctx)
+    mock_batch.create_namespaced_job.side_effect = client.ApiException(status=403)
+
+    with patches[0], patches[1], patches[2], patches[3]:
+        with pytest.raises(client.ApiException):
+            await K8sJobBackend().launch(ctx)
+
+    ctx.task_manager.broker.pop_task_params.assert_awaited_once()
+
+
+async def test_k8s_backend_outcomes() -> None:
+    """Jobs are listed once per namespace and only the ones asked for are
+    returned"""
+    ctx = make_ctx()
+    patches, _, mock_batch = make_k8s_mocks(ctx)
+
+    def job(name: str, **status: Any) -> client.V1Job:
+        return client.V1Job(
+            metadata=client.V1ObjectMeta(name=name),
+            status=client.V1JobStatus(**status),
+        )
+
+    listed = {
+        "workers": [job("a", succeeded=1), job("b"), job("other")],
+        "batch": [job("c", failed=1)],
+    }
+
+    async def list_jobs(namespace: str, label_selector: str) -> client.V1JobList:
+        assert label_selector == JOB_SELECTOR
+        return client.V1JobList(items=listed[namespace])
+
+    mock_batch.list_namespaced_job.side_effect = list_jobs
+    with patches[0], patches[1], patches[2], patches[3]:
+        outcomes = await K8sJobBackend().outcomes(
+            ["workers/a", "workers/b", "batch/c", "workers/gone"]
+        )
+
+    assert outcomes == {
+        "workers/a": JobOutcome(JobStatus.succeeded),
+        "workers/b": JobOutcome(JobStatus.active),
+        "batch/c": JobOutcome(JobStatus.failed),
+    }
+    assert mock_batch.list_namespaced_job.await_count == 2
 
 
 async def test_job_outcome() -> None:

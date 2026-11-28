@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Collection
 
 from kubernetes_asyncio import client, config
 from kubernetes_asyncio.client.api_client import ApiClient
 from slugify import slugify
 
+from .backends import DetachedBackend
 from .common import JobOutcome, JobStatus, cpu_env
 from .cpubound import exec_args, remove_params, store_params, strip_serve
 from .errors import TaskAbortedError, TaskRunError
@@ -74,48 +75,56 @@ async def run_on_k8s_job(ctx: TaskRun) -> None:
             await remove_params(ctx)
 
 
-async def launch_k8s_job(ctx: TaskRun) -> tuple[str, str]:
-    """Create the k8s job of a detached task run and return straight away.
+class K8sJobBackend(DetachedBackend):
+    """Run detached task runs on kubernetes jobs.
 
-    The job is not watched: the params stay in the broker for the job pod to
-    read, and a consumer records the outcome once the job finishes. It
-    returns the namespace and the name of the job.
+    The job is built from the task consumer deployment, as for an attached
+    cpu bound task, and its id is `<namespace>/<job name>`. It is registered
+    under the name `k8s` by a consumer running inside a cluster.
     """
-    config.load_incluster_config()
-    k8s_config = ctx.task.get_k8s_config()
-    async with ApiClient() as api:
-        job = await k8s_job(ctx, api, k8s_config)
-        await store_params(ctx)
-        try:
+
+    name = "k8s"
+
+    async def start(
+        self, task_run: TaskRun, command: list[str], env: dict[str, str]
+    ) -> str:
+        # the command and the env come from the deployment the job is built
+        # from, where the entry point of the consumer is known
+        config.load_incluster_config()
+        k8s_config = task_run.task.get_k8s_config()
+        async with ApiClient() as api:
+            job = await k8s_job(task_run, api, k8s_config, detached=True)
             await client.BatchV1Api(api).create_namespaced_job(
                 k8s_config.namespace, job
             )
-        except BaseException:
-            await remove_params(ctx)
-            raise
-    return k8s_config.namespace, job.metadata.name
+        return job_id(k8s_config.namespace, job.metadata.name)
+
+    async def outcomes(self, job_ids: Collection[str]) -> dict[str, JobOutcome]:
+        """The outcome of the jobs, listed once per namespace.
+
+        A job missing from the result does not exist, for instance because it
+        was removed once its `ttlSecondsAfterFinished` expired.
+        """
+        wanted = set(job_ids)
+        namespaces = {job.partition("/")[0] for job in wanted}
+        config.load_incluster_config()
+        outcomes: dict[str, JobOutcome] = {}
+        async with ApiClient() as api:
+            batch = client.BatchV1Api(api)
+            for namespace in namespaces:
+                jobs = await batch.list_namespaced_job(
+                    namespace, label_selector=JOB_SELECTOR
+                )
+                for job in jobs.items:
+                    key = job_id(namespace, job.metadata.name)
+                    if key in wanted:
+                        outcomes[key] = job_outcome(job)
+        return outcomes
 
 
-async def k8s_job_outcomes(
-    namespaces: Iterable[str],
-) -> dict[tuple[str, str], JobOutcome]:
-    """Return the outcome of every task run job in the given namespaces,
-    by namespace and job name.
-
-    A job missing from the result does not exist, for instance because it
-    was removed once its `ttlSecondsAfterFinished` expired.
-    """
-    config.load_incluster_config()
-    outcomes: dict[tuple[str, str], JobOutcome] = {}
-    async with ApiClient() as api:
-        batch = client.BatchV1Api(api)
-        for namespace in namespaces:
-            jobs = await batch.list_namespaced_job(
-                namespace, label_selector=JOB_SELECTOR
-            )
-            for job in jobs.items:
-                outcomes[(namespace, job.metadata.name)] = job_outcome(job)
-    return outcomes
+def job_id(namespace: str, name: str) -> str:
+    """Id of a kubernetes job of a detached task run"""
+    return f"{namespace}/{name}"
 
 
 def job_outcome(job: Any) -> JobOutcome:
@@ -133,7 +142,13 @@ def job_outcome(job: Any) -> JobOutcome:
     return JobOutcome(JobStatus.active)
 
 
-async def k8s_job(ctx: TaskRun, api: ApiClient, k8s_config: K8sConfig) -> client.V1Job:
+async def k8s_job(
+    ctx: TaskRun,
+    api: ApiClient,
+    k8s_config: K8sConfig,
+    *,
+    detached: bool = False,
+) -> client.V1Job:
     """Build the k8s job of a task run from the task consumer deployment"""
     v1 = client.AppsV1Api(api)
     # get the targeted deployment from the targeted namespace
@@ -141,7 +156,9 @@ async def k8s_job(ctx: TaskRun, api: ApiClient, k8s_config: K8sConfig) -> client
         k8s_config.deployment,
         k8s_config.namespace,
     )
-    pod_template = k8s_job_pod_template(ctx, tasks.spec.template, k8s_config)
+    pod_template = k8s_job_pod_template(
+        ctx, tasks.spec.template, k8s_config, detached=detached
+    )
     return client.V1Job(
         metadata=client.V1ObjectMeta(
             name=get_job_name(ctx),
@@ -157,7 +174,11 @@ async def k8s_job(ctx: TaskRun, api: ApiClient, k8s_config: K8sConfig) -> client
 
 
 def k8s_job_pod_template(
-    ctx: TaskRun, pod_template: client.V1PodTemplateSpec, k8s_config: K8sConfig
+    ctx: TaskRun,
+    pod_template: client.V1PodTemplateSpec,
+    k8s_config: K8sConfig,
+    *,
+    detached: bool = False,
 ) -> client.V1PodTemplateSpec:
     """Modify the pod template for the k8s job."""
     # pod spec for the job is based on the deployment's pod spec,
@@ -171,7 +192,7 @@ def k8s_job_pod_template(
     if container is None:
         raise TaskRunError(f"Container {k8s_config.container} not found")
     container.command = strip_serve(container.command or [])
-    container.args = exec_args(ctx)
+    container.args = exec_args(ctx, detached=detached)
     # resources
     if resources := k8s_config.resources:
         container.resources = client.V1ResourceRequirements(**resources)

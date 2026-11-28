@@ -55,15 +55,21 @@ def strip_serve(command: Sequence[str]) -> list[str]:
     return entry_point
 
 
-def exec_args(ctx: TaskRun) -> list[str]:
+def exec_args(ctx: TaskRun, *, detached: bool = False) -> list[str]:
     """Build the `exec` arguments which run a single task run to completion.
 
     The params are not part of the arguments, which any user on the host (or
     anyone who can read the kubernetes job) can see. They are stored in the
     broker by [store_params][fluid.scheduler.cpubound.store_params] and read
     back by the process executing the task.
+
+    A detached run adds `--detached`, so the process executing it stores its
+    result in the broker for a consumer to record.
     """
-    return ["exec", ctx.name, "--log", "--run-id", ctx.id, "--params-from-broker"]
+    args = ["exec", ctx.name, "--log", "--run-id", ctx.id, "--params-from-broker"]
+    if detached:
+        args.append("--detached")
+    return args
 
 
 async def store_params(ctx: TaskRun) -> None:
@@ -84,21 +90,26 @@ async def remove_params(ctx: TaskRun) -> None:
     await ctx.task_manager.broker.pop_task_params(ctx.id)
 
 
-def cpu_bound_command(ctx: TaskRun) -> list[str]:
+def cpu_bound_command(ctx: TaskRun, *, detached: bool = False) -> list[str]:
     """Build the command which executes a cpu bound task.
 
     It is the command which started this process, with the `serve` command
     removed and the `exec` command appended, therefore the entry point must be
     a task manager command line client.
     """
-    return [*strip_serve(sys.orig_argv), *exec_args(ctx)]
+    return [*strip_serve(sys.orig_argv), *exec_args(ctx, detached=detached)]
+
+
+def cpu_bound_env(ctx: TaskRun) -> dict[str, str]:
+    """Environment variables a cpu bound task is executed with, on top of the
+    ones of the process or container executing it"""
+    return {**cpu_env(), **ctx.task.env}
 
 
 async def run_in_subprocess(ctx: TaskRun) -> None:
     """Execute a cpu bound task in a subprocess."""
     env = dict(os.environ)
-    env.update(cpu_env())
-    env.update(ctx.task.env)
+    env.update(cpu_bound_env(ctx))
     executable, *args = cpu_bound_command(ctx)
     await store_params(ctx)
     try:

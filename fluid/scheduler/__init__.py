@@ -1,5 +1,6 @@
+from .backends import DetachedBackend
 from .broker import TaskBroker
-from .common import is_in_cpu_process
+from .common import JobOutcome, JobStatus, is_in_cpu_process
 from .consumer import TaskConsumer, TaskManager, TaskManagerConfig
 from .endpoints import task_manager_fastapi
 from .models import (
@@ -41,4 +42,7 @@ __all__ = [
     "TaskManagerPlugin",
     "is_in_cpu_process",
     "RetryPolicy",
+    "DetachedBackend",
+    "JobOutcome",
+    "JobStatus",
 ]
