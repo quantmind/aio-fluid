@@ -202,12 +202,34 @@ class TaskManagerConfig(BaseModel):
             "variable, and by default is set to 1000 milliseconds (1 second)."
         ),
     )
+    detached_poll_millis: int = Field(
+        default_factory=lambda: settings.DETACHED_POLL_MILLIS,
+        description=(
+            "Milliseconds between two checks of the detached task runs. "
+            "It can be configured via the `FLUID_DETACHED_POLL_MILLIS` environment "
+            "variable, and by default is set to 10000 milliseconds (10 seconds)."
+        ),
+    )
+    detached_result_ttl: int = Field(
+        default_factory=lambda: settings.DETACHED_RESULT_TTL,
+        description=(
+            "Seconds the result of a detached task run is kept in the broker "
+            "until a consumer records it. It can be configured via the "
+            "`FLUID_DETACHED_RESULT_TTL` environment variable, and by default "
+            "is set to 7 days."
+        ),
+    )
     broker_url: str = ""
 
     @property
     def sleep(self) -> float:
         """Sleep time in seconds"""
         return self.sleep_millis / 1000.0
+
+    @property
+    def detached_poll(self) -> float:
+        """Seconds between two checks of the detached task runs"""
+        return self.detached_poll_millis / 1000.0
 
 
 class TaskInfoBase(BaseModel):
@@ -236,6 +258,10 @@ class TaskInfoBase(BaseModel):
     env: dict[str, str] = Field(
         default_factory=dict,
         description="Extra environment variables injected into the task process",
+    )
+    detached: str = Field(
+        default="",
+        description="Name of the backend running the task detached, if any",
     )
 
 
@@ -368,6 +394,13 @@ class Task(NamedTuple, Generic[TP]):
     """Retry policy when the executor raises `RateLimitError`."""
     env: dict[str, str] = {}
     """Extra environment variables injected into the subprocess or k8s job."""
+    detached: str = ""
+    """Name of the [DetachedBackend][fluid.scheduler.DetachedBackend] running
+    the task detached, empty for a task the consumer waits for.
+
+    A consumer without a backend of that name runs the task attached, as any
+    cpu bound task.
+    """
 
     @property
     def cpu_bound(self) -> bool:
@@ -410,6 +443,7 @@ class Task(NamedTuple, Generic[TP]):
                 self.rate_limit_retry.info() if self.rate_limit_retry else None
             ),
             env=self.env,
+            detached=self.detached,
         )
         return TaskInfo(**compact_dict(params))
 
@@ -814,6 +848,13 @@ def task(
         dict[str, str] | None,
         Doc("Extra environment variables injected into the subprocess or k8s job"),
     ] = None,
+    detached: Annotated[
+        str | None,
+        Doc(
+            "Name of the detached backend running the cpu bound task without "
+            "the consumer waiting for it"
+        ),
+    ] = None,
 ) -> TaskConstructor: ...
 
 
@@ -896,6 +937,13 @@ def task(
         dict[str, str] | None,
         Doc("Extra environment variables injected into the subprocess or k8s job"),
     ] = None,
+    detached: Annotated[
+        str | None,
+        Doc(
+            "Name of the detached backend running the cpu bound task without "
+            "the consumer waiting for it"
+        ),
+    ] = None,
 ) -> Task | TaskConstructor:
     """Decorator to create a [Task][fluid.scheduler.Task] from a function
     and optional parameters.
@@ -921,6 +969,7 @@ def task(
         retry=retry,
         rate_limit_retry=rate_limit_retry,
         env=env,
+        detached=detached,
     )
     if kwargs and executor:
         raise TaskDecoratorError("cannot use positional parameters")
@@ -938,6 +987,8 @@ class TaskConstructor:
         self.kwargs = kwargs
 
     def __call__(self, executor: TaskExecutor) -> Task:
+        if self.kwargs.get("detached") and not self.cpu_bound:
+            raise TaskDecoratorError("a detached task must be cpu bound")
         if self.cpu_bound:
             return self.cpu_bound_task(executor)
         else:

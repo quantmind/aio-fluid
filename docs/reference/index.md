@@ -15,6 +15,7 @@ Complete API reference for all public classes, functions, and parameters in Aio 
 - [Task Manager](task_manager.md) — `TaskManager`, the base class for running and queuing tasks.
 - [Task Consumer](task_consumer.md) — `TaskConsumer`, the worker that dequeues and executes tasks.
 - [Task Scheduler](task_scheduler.md) — `TaskScheduler`, combines consumer and scheduler.
+- [Detached Backend](task_detached.md), `DetachedBackend`, `JobOutcome` and `JobStatus` for running detached task runs.
 - [Task Broker](task_broker.md) — `TaskBroker` interface and the Redis implementation.
 - [Task Manager Plugins](task_plugin.md) — extend `TaskManager` with lifecycle hooks.
 - [Task Registry](task_registry.md) — internal registry that maps task names to `Task` objects.

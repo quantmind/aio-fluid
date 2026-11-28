@@ -47,6 +47,8 @@ task-<slugified-task-name>-<short-run-id>
 
 Once the Job is created, the consumer polls its status every [`K8sConfig.sleep`](#configuration) seconds until it either succeeds or fails.
 
+A task declared with `detached="k8s"` runs on the same Job, but the consumer does not wait for it, see [Detached Tasks](task_detached.md).
+
 ## Installation
 
 It requires both the `cli` and `k8s` extras:

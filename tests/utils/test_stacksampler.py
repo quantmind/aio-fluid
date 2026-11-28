@@ -1,11 +1,18 @@
+import shutil
 import time
 
 import pytest
 
+from fluid import settings
 from fluid.utils import errors
 from fluid.utils.stacksampler import FlamegraphError, Sampler
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+needs_flamegraph = pytest.mark.skipif(
+    shutil.which(settings.FLAMEGRAPH_EXECUTABLE) is None,
+    reason=f"{settings.FLAMEGRAPH_EXECUTABLE} is not installed",
+)
 
 
 def _burn_cpu(seconds: float) -> int:
@@ -44,6 +51,7 @@ async def test_sampler_reset() -> None:
     sampler.stop()
 
 
+@needs_flamegraph
 async def test_flamegraph_file() -> None:
     sampler = Sampler()
     stats = "main(__main__);work(app) 10\nmain(__main__);idle(app) 3\n"
@@ -52,6 +60,7 @@ async def test_flamegraph_file() -> None:
         assert b"test graph" in svg
 
 
+@needs_flamegraph
 async def test_flamegraph_file_error() -> None:
     sampler = Sampler()
     with pytest.raises(FlamegraphError) as exc_info:
@@ -66,6 +75,7 @@ async def test_sampler_del_stops_timer() -> None:
     assert sampler.started is None
 
 
+@needs_flamegraph
 async def test_flamegraph_file_error_is_fluid_error() -> None:
     sampler = Sampler()
     with pytest.raises(errors.FlamegraphError):
