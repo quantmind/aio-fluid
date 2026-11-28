@@ -22,6 +22,7 @@ from fluid.utils.worker import AsyncConsumer, Worker, WorkerFunction, Workers
 
 from .broker import TaskBroker, TaskRegistry
 from .common import is_in_cpu_process
+from .detached import DetachedRuns, store_result
 from .errors import (
     CpuBoundEntryPointError,
     TaskAbortedError,
@@ -447,6 +448,7 @@ class TaskManager:
         task: Task | str,
         *,
         run_id: str = "",
+        priority: TaskPriority | None = None,
         params_from_broker: bool = False,
         **params: Any,
     ) -> TaskRun:
@@ -456,7 +458,22 @@ class TaskManager:
                 if data is None:
                     raise TaskError(f"no params stored for task run '{run_id}'")
                 params = {**json.loads(data), **params}
-            return await self.execute(task, run_id=run_id, in_process=True, **params)
+            task_run = self.create_task_run(
+                task, run_id=run_id, priority=priority, **params
+            )
+            # the result is stored for a detached run, which no consumer waits
+            # for, so any consumer can record its end
+            try:
+                await task_run._execute(in_process=True)
+            except TaskAbortedError as exc:
+                await self.broker.set_task_aborted(task_run.id, str(exc))
+                await store_result(self, task_run, str(exc))
+            except Exception as exc:
+                await store_result(self, task_run, str(exc) or type(exc).__name__)
+                raise
+            else:
+                await store_result(self, task_run, "")
+            return task_run
 
     async def _queue_task_run(self, task_run: TaskRun) -> TaskRun:
         self.dispatcher.dispatch(task_run)
@@ -551,6 +568,18 @@ class TaskConsumer(TaskManager, Workers):
                 stopping_grace_period=stopping_grace_period,
             )
         )
+        self.detached_runs: Annotated[
+            DetachedRuns,
+            Doc("Launches detached task runs and records their end"),
+        ] = DetachedRuns(self)
+        self.add_workers(
+            WorkerFunction(
+                self._reconcile_detached_runs,
+                heartbeat=self.config.detached_poll,
+                name="detached-runs",
+                stopping_grace_period=stopping_grace_period,
+            )
+        )
 
     async def startup(self) -> None:
         """Start the task consumer workers.
@@ -592,7 +621,36 @@ class TaskConsumer(TaskManager, Workers):
             ),
         ],
     ) -> TaskRun:
-        """Queue a task and wait for it to finish"""
+        """Queue a task and wait for it to finish.
+
+        The run goes through the queue like any other, it is picked up by a
+        consumer worker and this method returns the finished task run, in a
+        done state, once this task manager dispatches its final event.
+
+        This is mainly for tests, where it exercises the whole path a run
+        takes in production (queueing, concurrency, retries, plugins and
+        lifecycle events) and gives back the outcome to assert on. It also suits
+        an HTTP handler which must return the result of a short task.
+
+        It is not meant for production pipelines. The wait lives in memory in
+        this process, so it is lost (the queued run is not) when the process
+        restarts, and the run holds a consumer worker while it executes.
+        Chain tasks with [TaskRun.queue][fluid.scheduler.TaskRun.queue]
+        instead.
+
+        A detached task, declared with
+        [K8sConfig.detached][fluid.scheduler.K8sConfig.detached], raises
+        [TaskError][fluid.scheduler.errors.TaskError] before anything is
+        queued. Its end is recorded by whichever consumer checks it first,
+        possibly another process, so this one may never see it. It raises
+        also where the task would not run detached, outside a cluster, so a
+        call never works locally and fails in production.
+        """
+        task_ = self.broker.task_from_registry(task)
+        if task_.detached:
+            raise TaskError(
+                f"task '{task_.name}' is detached, queue_and_wait cannot wait for it"
+            )
         with TaskRunWaiter(self) as waiter:
             task_run = await self.queue(task, **params)
             return await waiter.wait(task_run, timeout=timeout)
@@ -619,6 +677,10 @@ class TaskConsumer(TaskManager, Workers):
             {"kind": self.type, "status": await self.status()},
             ttl=5,
         )
+
+    async def _reconcile_detached_runs(self) -> None:
+        if self.config.consume_tasks:
+            await self.detached_runs.reconcile()
 
     # Internals
 
@@ -662,6 +724,9 @@ class TaskConsumer(TaskManager, Workers):
                 task_run.logger.exception("%s - start - params exception", task_run.id)
             else:
                 task_run.logger.info("%s - %s - start", task_run.id, params)
+            if task_run.task.runs_detached:
+                await self.detached_runs.launch(task_run)
+                return
             try:
                 await task_run._execute()
             except TaskRunError:

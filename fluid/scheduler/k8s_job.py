@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Iterable
 
 from kubernetes_asyncio import client, config
 from kubernetes_asyncio.client.api_client import ApiClient
 from slugify import slugify
 
-from .common import cpu_env
+from .common import JobOutcome, JobStatus, cpu_env
 from .cpubound import exec_args, remove_params, store_params, strip_serve
 from .errors import TaskAbortedError, TaskRunError
 
 if TYPE_CHECKING:
     from .models import K8sConfig, TaskRun
+
+
+MANAGED_BY_LABEL = "app.kubernetes.io/managed-by"
+MANAGED_BY = "aio-fluid"
+RUN_ID_LABEL = "aio-fluid/run-id"
+JOB_SELECTOR = f"{MANAGED_BY_LABEL}={MANAGED_BY}"
+"""Label selector matching every job created for a task run"""
 
 
 def get_job_name(ctx: TaskRun) -> str:
@@ -27,34 +34,13 @@ async def run_on_k8s_job(ctx: TaskRun) -> None:
     This is available when running inside a Kubernetes cluster.
     Only task consumer/scheduler with command line client can use this
     """
-    task = ctx.task
     job_name = get_job_name(ctx)
     # load k8s config from within the cluster
     config.load_incluster_config()
-    k8s_config = task.get_k8s_config()
+    k8s_config = ctx.task.get_k8s_config()
     async with ApiClient() as api:
-        v1 = client.AppsV1Api(api)
-        # get the targeted deployment from the targeted namespace
-        tasks = await v1.read_namespaced_deployment(
-            k8s_config.deployment,
-            k8s_config.namespace,
-        )
-        # pod template
-        pod_template = k8s_job_pod_template(
-            ctx,
-            tasks.spec.template,
-            k8s_config,
-        )
+        job = await k8s_job(ctx, api, k8s_config)
         batch = client.BatchV1Api(api)
-        job = client.V1Job(
-            metadata=client.V1ObjectMeta(name=job_name),
-            spec=client.V1JobSpec(
-                ttl_seconds_after_finished=k8s_config.job_ttl,
-                active_deadline_seconds=task.timeout_seconds,
-                backoff_limit=0,
-                template=pod_template,
-            ),
-        )
         await store_params(ctx)
         try:
             response = await batch.create_namespaced_job(k8s_config.namespace, job)
@@ -86,6 +72,88 @@ async def run_on_k8s_job(ctx: TaskRun) -> None:
             raise
         finally:
             await remove_params(ctx)
+
+
+async def launch_k8s_job(ctx: TaskRun) -> tuple[str, str]:
+    """Create the k8s job of a detached task run and return straight away.
+
+    The job is not watched: the params stay in the broker for the job pod to
+    read, and a consumer records the outcome once the job finishes. It
+    returns the namespace and the name of the job.
+    """
+    config.load_incluster_config()
+    k8s_config = ctx.task.get_k8s_config()
+    async with ApiClient() as api:
+        job = await k8s_job(ctx, api, k8s_config)
+        await store_params(ctx)
+        try:
+            await client.BatchV1Api(api).create_namespaced_job(
+                k8s_config.namespace, job
+            )
+        except BaseException:
+            await remove_params(ctx)
+            raise
+    return k8s_config.namespace, job.metadata.name
+
+
+async def k8s_job_outcomes(
+    namespaces: Iterable[str],
+) -> dict[tuple[str, str], JobOutcome]:
+    """Return the outcome of every task run job in the given namespaces,
+    by namespace and job name.
+
+    A job missing from the result does not exist, for instance because it
+    was removed once its `ttlSecondsAfterFinished` expired.
+    """
+    config.load_incluster_config()
+    outcomes: dict[tuple[str, str], JobOutcome] = {}
+    async with ApiClient() as api:
+        batch = client.BatchV1Api(api)
+        for namespace in namespaces:
+            jobs = await batch.list_namespaced_job(
+                namespace, label_selector=JOB_SELECTOR
+            )
+            for job in jobs.items:
+                outcomes[(namespace, job.metadata.name)] = job_outcome(job)
+    return outcomes
+
+
+def job_outcome(job: Any) -> JobOutcome:
+    """The outcome of a k8s job, from its status"""
+    status = job.status
+    if status.succeeded:
+        return JobOutcome(JobStatus.succeeded)
+    if status.failed:
+        reasons = [
+            ": ".join(filter(None, (condition.reason, condition.message)))
+            for condition in status.conditions or ()
+            if condition.type == "Failed"
+        ]
+        return JobOutcome(JobStatus.failed, "; ".join(filter(None, reasons)))
+    return JobOutcome(JobStatus.active)
+
+
+async def k8s_job(ctx: TaskRun, api: ApiClient, k8s_config: K8sConfig) -> client.V1Job:
+    """Build the k8s job of a task run from the task consumer deployment"""
+    v1 = client.AppsV1Api(api)
+    # get the targeted deployment from the targeted namespace
+    tasks = await v1.read_namespaced_deployment(
+        k8s_config.deployment,
+        k8s_config.namespace,
+    )
+    pod_template = k8s_job_pod_template(ctx, tasks.spec.template, k8s_config)
+    return client.V1Job(
+        metadata=client.V1ObjectMeta(
+            name=get_job_name(ctx),
+            labels={MANAGED_BY_LABEL: MANAGED_BY, RUN_ID_LABEL: ctx.id},
+        ),
+        spec=client.V1JobSpec(
+            ttl_seconds_after_finished=k8s_config.job_ttl,
+            active_deadline_seconds=ctx.task.timeout_seconds,
+            backoff_limit=0,
+            template=pod_template,
+        ),
+    )
 
 
 def k8s_job_pod_template(

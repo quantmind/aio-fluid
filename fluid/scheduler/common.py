@@ -1,5 +1,6 @@
+import enum
 import os
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel
 
@@ -31,3 +32,21 @@ def is_in_cpu_process() -> bool:
 def cpu_env() -> dict[str, str]:
     """Get the environment variables for a CPU process."""
     return dict(TASK_MANAGER_SPAWN="true")
+
+
+class JobStatus(enum.StrEnum):
+    """Status of the kubernetes job running a detached task run"""
+
+    active = enum.auto()
+    """The job is still running, or waiting for its pod to start"""
+    succeeded = enum.auto()
+    """The job pod exited with success"""
+    failed = enum.auto()
+    """The job failed, for instance its pod crashed or hit the deadline"""
+
+
+class JobOutcome(NamedTuple):
+    """The status of a kubernetes job, with the reason when it failed"""
+
+    status: JobStatus
+    reason: str = ""

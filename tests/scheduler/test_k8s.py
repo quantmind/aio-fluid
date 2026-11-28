@@ -5,13 +5,24 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from kubernetes_asyncio import client
 from pydantic import BaseModel, SecretStr
 
+from fluid.scheduler.common import JobOutcome, JobStatus
 from fluid.scheduler.errors import TaskAbortedError, TaskRunError
-from fluid.scheduler.k8s_job import get_job_name, run_on_k8s_job
+from fluid.scheduler.k8s_job import (
+    MANAGED_BY,
+    MANAGED_BY_LABEL,
+    RUN_ID_LABEL,
+    get_job_name,
+    job_outcome,
+    launch_k8s_job,
+    run_on_k8s_job,
+)
 from fluid.scheduler.models import K8sConfig, K8sResourceRequirements
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -473,3 +484,48 @@ async def test_run_cpu_bound_is_run_on_k8s_job() -> None:
     from fluid.scheduler.models import run_on_k8s_job
 
     assert k8s_run is run_on_k8s_job
+
+
+# ---------------------------------------------------------------------------
+# detached jobs
+# ---------------------------------------------------------------------------
+
+
+async def test_launch_k8s_job() -> None:
+    """The job is created and labelled, not waited for, and the params stay
+    in the broker for the job pod to read"""
+    ctx = make_ctx()
+    patches, _, mock_batch = make_k8s_mocks(ctx)
+
+    with patches[0], patches[1], patches[2], patches[3]:
+        namespace, job_name = await launch_k8s_job(ctx)
+
+    assert namespace == "workers"
+    job = mock_batch.create_namespaced_job.call_args.args[1]
+    assert job.metadata.name == job_name
+    assert job.metadata.labels == {MANAGED_BY_LABEL: MANAGED_BY, RUN_ID_LABEL: ctx.id}
+    mock_batch.read_namespaced_job_status.assert_not_awaited()
+    ctx.task_manager.broker.set_task_params.assert_awaited_once()
+    ctx.task_manager.broker.pop_task_params.assert_not_awaited()
+
+
+async def test_job_outcome() -> None:
+    def job(**status: Any) -> client.V1Job:
+        return client.V1Job(status=client.V1JobStatus(**status))
+
+    assert job_outcome(job()) == JobOutcome(JobStatus.active)
+    assert job_outcome(job(succeeded=1)) == JobOutcome(JobStatus.succeeded)
+    failed = job(
+        failed=1,
+        conditions=[
+            client.V1JobCondition(
+                type="Failed",
+                status="True",
+                reason="DeadlineExceeded",
+                message="too long",
+            )
+        ],
+    )
+    assert job_outcome(failed) == JobOutcome(
+        JobStatus.failed, "DeadlineExceeded: too long"
+    )

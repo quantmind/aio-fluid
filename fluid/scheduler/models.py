@@ -202,12 +202,34 @@ class TaskManagerConfig(BaseModel):
             "variable, and by default is set to 1000 milliseconds (1 second)."
         ),
     )
+    detached_poll_millis: int = Field(
+        default_factory=lambda: settings.DETACHED_POLL_MILLIS,
+        description=(
+            "Milliseconds between two checks of the detached task runs. "
+            "It can be configured via the `FLUID_DETACHED_POLL_MILLIS` environment "
+            "variable, and by default is set to 10000 milliseconds (10 seconds)."
+        ),
+    )
+    detached_result_ttl: int = Field(
+        default_factory=lambda: settings.DETACHED_RESULT_TTL,
+        description=(
+            "Seconds the result of a detached task run is kept in the broker "
+            "until a consumer records it. It can be configured via the "
+            "`FLUID_DETACHED_RESULT_TTL` environment variable, and by default "
+            "is set to 7 days."
+        ),
+    )
     broker_url: str = ""
 
     @property
     def sleep(self) -> float:
         """Sleep time in seconds"""
         return self.sleep_millis / 1000.0
+
+    @property
+    def detached_poll(self) -> float:
+        """Seconds between two checks of the detached task runs"""
+        return self.detached_poll_millis / 1000.0
 
 
 class TaskInfoBase(BaseModel):
@@ -317,6 +339,14 @@ class K8sConfig(BaseModel):
         ),
         description="Amount to async sleep while waiting for completion of k8s Job",
     )
+    detached: bool = Field(
+        default=False,
+        description=(
+            "Run the Job detached: the consumer does not wait for it, the Job "
+            "survives a restart or a redeploy of the consumer, and any consumer "
+            "records its outcome once it finishes"
+        ),
+    )
 
 
 class Task(NamedTuple, Generic[TP]):
@@ -386,6 +416,26 @@ class Task(NamedTuple, Generic[TP]):
         if in_process and self.cpu_executor is not None:
             return self.cpu_executor
         return self.executor
+
+    @property
+    def detached(self) -> bool:
+        """True if the task is declared detached via
+        [K8sConfig.detached][fluid.scheduler.K8sConfig.detached]"""
+        return self.k8s_config is not None and self.k8s_config.detached
+
+    @property
+    def runs_detached(self) -> bool:
+        """True if runs of this task are executed detached.
+
+        A detached task runs detached only on a kubernetes job, which is when
+        the consumer runs inside a cluster. Anywhere else it runs in a
+        subprocess and the consumer waits for it, as for any cpu bound task.
+        """
+        return (
+            self.detached
+            and run_on_k8s_job is not None
+            and self.executor is run_on_k8s_job
+        )
 
     def get_k8s_config(self) -> K8sConfig:
         """Get Kubernetes configuration for this task"""

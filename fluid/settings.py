@@ -50,6 +50,20 @@ class Settings(BaseSettings):
     )
     sleep_millis: int = 1000
     scheduler_heartbeat_millis: int = 100
+    detached_poll_millis: int = Field(
+        default=10000,
+        description=(
+            "Milliseconds between two checks of the detached task runs "
+            "by a TaskConsumer"
+        ),
+    )
+    detached_result_ttl: int = Field(
+        default=7 * 24 * 3600,
+        description=(
+            "Seconds the result of a detached task run is kept in the broker, "
+            "waiting for a TaskConsumer to record it"
+        ),
+    )
     broker_url: str = ""
     redis_max_connections: int = Field(
         default=5, validation_alias="MAX_REDIS_CONNECTIONS"

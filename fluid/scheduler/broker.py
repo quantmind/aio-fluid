@@ -138,6 +138,32 @@ class TaskBroker(ABC):
         """Return and remove the stored JSON params of a task run, if any"""
 
     @abstractmethod
+    async def add_detached_run(self, run_id: str, data: str) -> None:
+        """Store a detached task run, as JSON, until a consumer records its end"""
+
+    @abstractmethod
+    async def get_detached_runs(self) -> dict[str, str]:
+        """Return the JSON of every detached task run, by run id"""
+
+    @abstractmethod
+    async def claim_detached_run(self, run_id: str) -> bool:
+        """Remove a detached task run, returning True only to the one caller
+        which removed it, so a single consumer records the end of a run"""
+
+    @abstractmethod
+    async def set_task_result(self, run_id: str, data: str, ttl: int) -> None:
+        """Store the JSON result of a detached task run, written by the
+        process which executed it. It expires after `ttl` seconds."""
+
+    @abstractmethod
+    async def get_task_result(self, run_id: str) -> str | None:
+        """Return the stored JSON result of a detached task run, if any"""
+
+    @abstractmethod
+    async def remove_task_result(self, run_id: str) -> None:
+        """Remove the stored result of a detached task run"""
+
+    @abstractmethod
     async def close(self) -> None:
         """Close the broker on shutdown"""
 
@@ -375,6 +401,34 @@ class RedisTaskBroker(TaskBroker):
     async def pop_task_params(self, run_id: str) -> str | None:
         value = await self.redis_cli.getdel(self.task_params_key(run_id))
         return value.decode() if value else None
+
+    @property
+    def detached_runs_key(self) -> str:
+        """Name of the hash of the detached task runs, by run id"""
+        return f"{self.prefix}-detached-runs"
+
+    async def add_detached_run(self, run_id: str, data: str) -> None:
+        await self.redis_cli.hset(self.detached_runs_key, run_id, data)
+
+    async def get_detached_runs(self) -> dict[str, str]:
+        data = await self.redis_cli.hgetall(self.detached_runs_key)
+        return {key.decode(): value.decode() for key, value in data.items()}
+
+    async def claim_detached_run(self, run_id: str) -> bool:
+        return await self.redis_cli.hdel(self.detached_runs_key, run_id) == 1
+
+    def task_result_key(self, run_id: str) -> str:
+        return f"{self.prefix}-result-{run_id}"
+
+    async def set_task_result(self, run_id: str, data: str, ttl: int) -> None:
+        await self.redis_cli.set(self.task_result_key(run_id), data, ex=ttl)
+
+    async def get_task_result(self, run_id: str) -> str | None:
+        value = await self.redis_cli.get(self.task_result_key(run_id))
+        return value.decode() if value else None
+
+    async def remove_task_result(self, run_id: str) -> None:
+        await self.redis_cli.delete(self.task_result_key(run_id))
 
     async def close(self) -> None:
         """Close the broker on shutdown"""
