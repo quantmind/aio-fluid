@@ -139,6 +139,19 @@ def test_cli_exec_failure_is_logged(caplog: pytest.LogCaptureFixture):
     assert isinstance(records[0].exc_info[1], RuntimeError)
 
 
+def test_cli_exec_failure_log_has_run_id(caplog: pytest.LogCaptureFixture):
+    """The failure of a run executed with `--run-id` is logged with that id"""
+    runner = CliRunner()
+    with caplog.at_level(logging.ERROR):
+        result = runner.invoke(
+            task_manager_cli,
+            ["exec", "fast", "--run-id", "abc", "--params", '{"error": true}'],
+        )
+    assert result.exit_code == 1
+    records = [r for r in caplog.records if r.name == tasks.fast.logger.name]
+    assert [r.__dict__["task_run_id"] for r in records] == ["abc"]
+
+
 def test_cli_exec_cpu_bound_runs_in_process(caplog: pytest.LogCaptureFixture):
     """`exec` runs a cpu bound task rather than spawning one for it.
 

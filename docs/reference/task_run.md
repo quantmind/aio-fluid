@@ -7,3 +7,5 @@ from fluid.scheduler import TaskRun
 ```
 
 ::: fluid.scheduler.TaskRun
+
+::: fluid.scheduler.TaskLogger

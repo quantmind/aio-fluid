@@ -2,6 +2,7 @@ from .broker import TaskBroker
 from .common import is_in_cpu_process
 from .consumer import TaskConsumer, TaskManager, TaskManagerConfig
 from .endpoints import task_manager_fastapi
+from .logger import TaskLogger
 from .models import (
     K8sConfig,
     K8sResourceRequirements,
@@ -30,6 +31,7 @@ __all__ = [
     "TaskManager",
     "TaskConsumer",
     "TaskInfo",
+    "TaskLogger",
     "TaskRun",
     "QueuedTask",
     "TaskBroker",

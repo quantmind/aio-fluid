@@ -36,6 +36,7 @@ from fluid.utils.text import create_uid, trim_docstring
 from .common import is_in_cpu_process, params_dump
 from .cpubound import run_in_subprocess
 from .errors import TaskAbortedError, TaskDecoratorError, TaskRunError
+from .logger import TaskLogger
 from .scheduler_crontab import Scheduler
 
 try:
@@ -467,8 +468,11 @@ class TaskRun(BaseModel, Generic[TP, TD], arbitrary_types_allowed=True):
         return task.name
 
     @property
-    def logger(self) -> logging.Logger:
-        return self.task.logger
+    def logger(self) -> TaskLogger:
+        """Logger of the task, with the id of this run as `task_run_id` in
+        the extras of every record.
+        """
+        return TaskLogger(self.task.logger, self.id)
 
     @property
     def in_queue(self) -> timedelta | None:

@@ -34,6 +34,25 @@ async def say_hi(ctx: TaskRun[TaskParams]) -> None:
     print(f"Hi {ctx.params.name}!")
 ```
 
+## Logging
+
+Log from a task with [ctx.logger][fluid.scheduler.TaskRun.logger]. It is a
+[TaskLogger][fluid.scheduler.TaskLogger], which adds the id of the run as `task_run_id` to
+the extras of every record, so all the logs of a run can be found together. Anything else
+goes in `extra`:
+
+```python
+from fluid.scheduler import task, TaskRun
+
+@task
+async def fetch_prices(ctx: TaskRun) -> None:
+    ctx.logger.info("prices fetched", extra=dict(symbol="BTC", rows=100))
+```
+
+The JSON log handlers (`LOG_HANDLER=json`) write the extras as fields of the log line. The
+`plain` handler does not show them. `task_run_id` is reserved, a value passed in `extra` is
+replaced by the id of the run.
+
 ## Task Types
 
 There are few types of tasks implemented, lets take a look at them.
