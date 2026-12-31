@@ -17,6 +17,7 @@ from fluid.utils.lazy import LazyGroup
 from .cli_params import JSON, ModelOptions
 from .common import is_in_cpu_process
 from .errors import UnknownTaskError
+from .logger import TaskLogger
 
 if TYPE_CHECKING:
     from .consumer import TaskManager
@@ -140,7 +141,8 @@ class ExecuteTasks(click.Group):
             try:
                 run = task_manager.execute_sync(cmd_name, **kwargs)
             except Exception:
-                task.logger.exception("critical exception while executing")
+                logger = TaskLogger(task.logger, run_id) if run_id else task.logger
+                logger.exception("critical exception while executing")
                 command_ctx.exit(1)
             if is_in_cpu_process():
                 return
