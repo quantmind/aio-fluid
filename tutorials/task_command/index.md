@@ -7,11 +7,9 @@ A task often has to call a program that is not Python: `gzip`, `pg_dump`, `ffmpe
 This task compresses a file with `gzip`, sends every line the tool writes to the task logger, and fails the run when the tool exits with an error:
 
 ```python
-from logging import Logger
-
 from pydantic import BaseModel
 
-from fluid.scheduler import TaskRun, TaskScheduler, task
+from fluid.scheduler import TaskLogger, TaskRun, TaskScheduler, task
 from fluid.utils import kernel
 
 
@@ -20,9 +18,9 @@ class Compress(BaseModel):
 
 
 class LogLines:
-    """Send each line a process writes to a logger"""
+    """Send each line a process writes to the task logger"""
 
-    def __init__(self, logger: Logger) -> None:
+    def __init__(self, logger: TaskLogger) -> None:
         self.logger = logger
         self.decoder = kernel.Utf8Decoder()
 

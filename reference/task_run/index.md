@@ -141,6 +141,8 @@ ID of the first task run in the chain, shared by every run queued from it, direc
 logger
 ```
 
+Logger of the task, with the id of this run as `task_run_id` in the extras of every record.
+
 ### in_queue
 
 ```python
@@ -387,4 +389,50 @@ def queue_dump_json(self) -> bytes:
     data = self.model_dump(mode="json", exclude={"params"})
     data["params"] = params_dump(self.params)
     return to_json(data)
+```
+
+## fluid.scheduler.TaskLogger
+
+```python
+TaskLogger(logger, run_id)
+```
+
+Bases: `LoggerAdapter[Logger]`
+
+Logger of a single task run.
+
+It adds the id of the task run, as `task_run_id`, to the extras of every log record. Any other `extra` passed to a log call is kept alongside it.
+
+| PARAMETER | DESCRIPTION                               |
+| --------- | ----------------------------------------- |
+| `logger`  | The logger of the task **TYPE:** `Logger` |
+| `run_id`  | The id of the task run **TYPE:** `str`    |
+
+Source code in `fluid/scheduler/logger.py`
+
+```python
+def __init__(
+    self,
+    logger: Annotated[logging.Logger, Doc("The logger of the task")],
+    run_id: Annotated[str, Doc("The id of the task run")],
+) -> None:
+    super().__init__(logger, {"task_run_id": run_id})
+```
+
+### process
+
+```python
+process(msg, kwargs)
+```
+
+Source code in `fluid/scheduler/logger.py`
+
+```python
+def process(
+    self, msg: Any, kwargs: MutableMapping[str, Any]
+) -> tuple[Any, MutableMapping[str, Any]]:
+    # LoggerAdapter discards the extra of the log call, and its merge_extra
+    # option requires python 3.13
+    kwargs["extra"] = {**(kwargs.get("extra") or {}), **(self.extra or {})}
+    return msg, kwargs
 ```
