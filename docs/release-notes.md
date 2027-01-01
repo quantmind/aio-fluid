@@ -6,6 +6,21 @@ below maps to a tagged release on
 pushed, the matching section is extracted by
 `.github/workflows/release.yml` and published as the GitHub Release body.
 
+## v2.15.0
+
+Task logs carry the id of their run, and a lighter `k8s` extra.
+
+### New features
+
+- `ctx.logger` is now a `TaskLogger`, a `LoggerAdapter` which adds the id of the task run, as `task_run_id`, to the extras of every log record; the underlying logger is still available as `ctx.task.logger` ([logging](https://fluid.quantmind.com/tutorials/tasks/#logging), [#152](https://github.com/quantmind/aio-fluid/pull/152)).
+
+### Improvements and fixes
+
+- A task run failing under `exec --run-id` is logged with the id of the run ([#152](https://github.com/quantmind/aio-fluid/pull/152)).
+- The `k8s` extra no longer installs the `kubernetes` package, which the library does not use; applications importing it should add it to their own dependencies ([#153](https://github.com/quantmind/aio-fluid/pull/153)).
+
+[Full changelog](https://github.com/quantmind/aio-fluid/compare/v2.14.0...v2.15.0)
+
 ## v2.14.0
 
 Safer subprocesses and fixes to sorting and searching database rows.
