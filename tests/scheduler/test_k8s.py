@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import BaseModel, SecretStr
 
+from fluid.scheduler import models
 from fluid.scheduler.errors import TaskAbortedError, TaskRunError
 from fluid.scheduler.k8s_job import get_job_name, run_on_k8s_job
 from fluid.scheduler.models import K8sConfig, K8sResourceRequirements
@@ -457,19 +461,34 @@ async def test_k8s_config_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Circular import guard
+# Import of the Kubernetes client on first use
 # ---------------------------------------------------------------------------
 
 
-async def test_run_cpu_bound_is_run_on_k8s_job() -> None:
-    """When kubernetes_asyncio is installed, run_cpu_bound must be run_on_k8s_job.
+async def test_k8s_client_not_imported_at_startup() -> None:
+    """In a cluster CPU-bound tasks run on k8s jobs, and importing the scheduler
+    does not import the Kubernetes client"""
+    code = (
+        "import sys, fluid.scheduler\n"
+        "from fluid.scheduler import models\n"
+        "print(models.run_cpu_bound.__name__, 'kubernetes_asyncio' in sys.modules)"
+    )
+    # a new process, this one has already imported the client
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "KUBERNETES_SERVICE_HOST": "10.0.0.1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.split() == ["run_on_k8s_job", "False"]
 
-    A circular import between k8s_job and models causes run_on_k8s_job to be
-    silently set to None (via the try/except ImportError in models.py), which
-    means run_cpu_bound stays as run_in_subprocess even inside a k8s cluster.
-    """
-    pytest.importorskip("kubernetes_asyncio")
-    from fluid.scheduler.k8s_job import run_on_k8s_job as k8s_run
-    from fluid.scheduler.models import run_on_k8s_job
 
-    assert k8s_run is run_on_k8s_job
+async def test_models_run_on_k8s_job_runs_the_job() -> None:
+    ctx = make_ctx()
+    patches, _, mock_batch = make_k8s_mocks(ctx, succeeded=1)
+
+    with patches[0], patches[1], patches[2], patches[3]:
+        await models.run_on_k8s_job(ctx)
+
+    mock_batch.create_namespaced_job.assert_awaited_once()
