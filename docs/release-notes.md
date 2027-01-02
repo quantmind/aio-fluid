@@ -6,6 +6,16 @@ below maps to a tagged release on
 pushed, the matching section is extracted by
 `.github/workflows/release.yml` and published as the GitHub Release body.
 
+## v2.15.1
+
+Lower memory use for processes with the `k8s` extra installed.
+
+### Improvements and fixes
+
+- The scheduler imports the Kubernetes client only when a job starts, saving about 35 MiB of memory in every process that does not start one ([Kubernetes Jobs](https://fluid.quantmind.com/tutorials/task_k8s/), [#154](https://github.com/quantmind/aio-fluid/pull/154)).
+
+[Full changelog](https://github.com/quantmind/aio-fluid/compare/v2.15.0...v2.15.1)
+
 ## v2.15.0
 
 Task logs carry the id of their run, and a lighter `k8s` extra.
