@@ -3,6 +3,9 @@
 ## Imports
 
 - All imports must be at the top of the file, never inside functions or methods.
+  The only exception is a library that takes a lot of memory and that most
+  processes never use, such as `kubernetes_asyncio`: import it in the function
+  that needs it, with a comment giving the reason and the memory it takes.
 
 ## Docstrings and documentation
 

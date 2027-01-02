@@ -7,6 +7,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from importlib.util import find_spec
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -38,12 +39,6 @@ from .cpubound import run_in_subprocess
 from .errors import TaskAbortedError, TaskDecoratorError, TaskRunError
 from .logger import TaskLogger
 from .scheduler_crontab import Scheduler
-
-try:
-    from .k8s_job import run_on_k8s_job
-except ImportError:  # pragma: no cover
-    run_on_k8s_job = None  # type: ignore[assignment]
-
 
 if TYPE_CHECKING:
     from .consumer import TaskManager
@@ -1030,8 +1025,17 @@ def resolve_type_alias(annotation: Any) -> Any:
     return annotation
 
 
+async def run_on_k8s_job(ctx: TaskRun) -> None:
+    """Run a task on a k8s job, importing the Kubernetes client on first use"""
+    # kubernetes_asyncio takes about 35 MiB of memory, which every process using
+    # the scheduler would pay, while only the ones starting a job need it
+    from .k8s_job import run_on_k8s_job as run
+
+    await run(ctx)
+
+
 run_cpu_bound = run_in_subprocess
-if (
-    os.getenv("KUBERNETES_SERVICE_HOST") and run_on_k8s_job is not None
-):  # pragma: no cover
+if os.getenv("KUBERNETES_SERVICE_HOST") and all(
+    find_spec(name) for name in ("kubernetes_asyncio", "slugify")
+):
     run_cpu_bound = run_on_k8s_job
